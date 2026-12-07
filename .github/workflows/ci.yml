@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: app/requirements-dev.txt
+      - run: pip install -r app/requirements-dev.txt
+      - run: pytest
+        working-directory: app
+
+  helm-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - run: helm lint helm/property-platform
+      - run: helm template test helm/property-platform > /dev/null
+
+  build-scan-smoke:
+    needs: [test, helm-lint]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image (local)
+        uses: docker/build-push-action@v6
+        with:
+          context: app
+          load: true
+          tags: property-api:ci
+
+      - name: Trivy scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: property-api:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+
+      - name: Deploy to kind
+        run: |
+          kind load docker-image property-api:ci --name chart-testing
+          helm install pp helm/property-platform \
+            --set image.repository=property-api \
+            --set image.tag=ci \
+            --set replicaCount=1 \
+            --wait --timeout 3m
+
+      - name: Smoke test
+        run: |
+          kubectl port-forward svc/pp-property-platform-api 8080:80 &
+          sleep 3
+          curl -fsS localhost:8080/readyz
+          curl -fsS -X POST localhost:8080/listings \
+            -H 'Content-Type: application/json' \
+            -d '{"title":"Test condo","city":"Bangkok","price":3500000}'
+          curl -fsS "localhost:8080/listings?city=Bangkok"
+
+      - name: Debug on failure
+        if: failure()
+        run: |
+          kubectl get pods -o wide
+          kubectl describe pods
+          kubectl logs -l app.kubernetes.io/component=api --tail=100
+
+  publish:
+    needs: build-scan-smoke
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Image name (lowercase)
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: app
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ github.sha }}

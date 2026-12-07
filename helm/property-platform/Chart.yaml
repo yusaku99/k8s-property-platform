@@ -1,0 +1,6 @@
+apiVersion: v2
+name: property-platform
+description: Property listings API with PostgreSQL StatefulSet
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
