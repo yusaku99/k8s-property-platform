@@ -1,4 +1,5 @@
 # k8s-property-platform
+![CI](https://github.com/yusaku99/k8s-property-platform/actions/workflows/ci.yml/badge.svg)
 
 Production-style Kubernetes deployment of a property listings API (FastAPI) backed by PostgreSQL.
 Built as a hands-on DevOps project: containers, Helm, CI, GitOps, monitoring, IaC.
